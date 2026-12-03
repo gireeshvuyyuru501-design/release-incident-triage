@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Release Incident Triage</title>
+<style>
+body{font:16px system-ui;background:#101722;color:#eef4ff;max-width:760px;margin:60px auto;padding:0 20px} button{padding:10px 15px;margin:0 8px 12px 0;border:0;border-radius:5px;background:#b6e6ee;color:#123;cursor:pointer} table{width:100%;text-align:left;border-collapse:collapse} th,td{padding:9px;border-bottom:1px solid #39465b} #result{color:#b6e6ee} .error{color:#ffb4ac}
+</style>
+<h1>Release Incident Triage</h1>
+<p>Replay checkout failures and inspect the release and payment health signals.</p>
+<button data-scenario="bad_release">Replay bad release</button>
+<button data-scenario="dependency_outage">Replay dependency outage</button>
+<p id="result" role="status"></p>
+<button id="rollback" hidden>Approve demo rollback</button>
+<p id="recovery" role="status"></p>
+<table>
+<thead><tr><th>Tick</th><th>Checkout status</th><th>Release</th><th>Payment health</th><th>Error rate</th><th>ML alert</th><th>20% threshold</th></tr></thead>
+<tbody id="events"></tbody>
+</table>
+<script>
+const buttons = document.querySelectorAll("button[data-scenario]");
+const events = document.querySelector("#events");
+const result = document.querySelector("#result");
+
+const rollback = document.querySelector("#rollback");
+const recovery = document.querySelector("#recovery");
+
+async function approve(id) {
+  rollback.disabled = true;
+  buttons.forEach(button => button.disabled = true);
+  try {
+    const response = await fetch(`/incidents/${id}/approve-rollback`, {method: "POST"});
+    if (!response.ok) throw new Error("Demo rollback unavailable");
+    const data = await response.json();
+    const before = (data.before.error_rate * 100).toFixed(0);
+    const after = (data.after.error_rate * 100).toFixed(0);
+    recovery.textContent = `Release ${data.after.release} · checkout HTTP ${data.after.checkout_status} · errors ${before}% → ${after}%`;
+    rollback.hidden = true;
+  } catch (error) {
+    recovery.textContent = error.message;
+  } finally {
+    buttons.forEach(button => button.disabled = false);
+    rollback.disabled = false;
+  }
+}
+
+async function replay(scenario) {
+  rollback.hidden = true;
+  recovery.textContent = "";
+  buttons.forEach(button => button.disabled = true);
+  events.replaceChildren();
+  result.textContent = "Replaying incident…";
+
+  try {
+    const response = await fetch("/replay", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({scenario})
+    });
+    if (!response.ok || !response.body) throw new Error("Replay unavailable");
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    let completed = false;
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      buffer += value;
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+      for (const line of lines) {
+        const event = JSON.parse(line);
+        const row = events.insertRow();
+        if (event.checkout_status >= 500) row.className = "error";
+        for (const value of [event.tick, event.checkout_status, event.release, event.payment_healthy ? "Healthy" : "Unavailable", (event.error_rate * 100).toFixed(0) + "%", event.ml_alert ? "Yes" : "No", event.threshold_alert ? "Yes" : "No"]) {
+          row.insertCell().textContent = value;
+        }
+        if (event.recommendation) {
+          completed = true;
+          rollback.hidden = !event.rollback_available;
+          rollback.onclick = () => approve(event.incident_id);
+          result.textContent = event.recommendation + ". " + event.evidence.join(". ") + ".";
+        }
+      }
+    }
+    if (!completed) throw new Error("Replay ended early");
+  } catch (error) {
+    result.textContent = error.message;
+  } finally {
+    buttons.forEach(button => button.disabled = false);
+  }
+}
+
+buttons.forEach(button => button.addEventListener("click", () => replay(button.dataset.scenario)));
+</script>
+</html>
